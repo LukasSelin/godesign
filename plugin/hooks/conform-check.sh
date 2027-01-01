@@ -65,10 +65,10 @@ if [ -f "$last" ] && [ "$(cat "$last")" = "$sum" ]; then
 fi
 
 # From the module root and with no -base unless one was asked for, so that the
-# report names the plans and the base the way a person would.
-args=()
-[ -n "${GODESIGN_DESIGN_BASE:-}" ] && args=(-base "$GODESIGN_DESIGN_BASE")
-report="$(cd "$root" && bash "$here/godesign.sh" conform "${args[@]}" -fail-on warning -seen "$seen" 2>&1)"
+# report names the plans and the base the way a person would. The flag is not
+# kept in an array: macOS has bash 3.2, where expanding an empty one is an error
+# under set -u.
+report="$(cd "$root" && bash "$here/godesign.sh" conform ${GODESIGN_DESIGN_BASE:+-base "$GODESIGN_DESIGN_BASE"} -fail-on warning -seen "$seen" 2>&1)"
 status=$?
 if [ "$status" -gt 1 ]; then
 	echo "conform-check: skipping: $(printf '%s' "$report" | head -n 3)" >&2
