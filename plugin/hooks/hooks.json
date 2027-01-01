@@ -1,5 +1,5 @@
 {
-  "description": "godesign: a gate on exported Go types no plan names, gowl's linter and reasoner on every .ofn edit, and godesign sprawl, conform and invariants before a turn ends. The Go checks apply only to a module with a design/ directory.",
+  "description": "godesign: a gate on exported Go types no plan names, gowl's linter and reasoner on every .ofn edit, and godesign sprawl, conform and invariants before a turn ends. The Go checks apply only to a module with a design/ directory or specs in the store.",
   "hooks": {
     "SessionStart": [
       {

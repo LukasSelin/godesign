@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PreToolUse hook: refuses an Edit or Write that adds an exported Go type no
-# design/*.ofn file names, in a module that has a design/ directory. The check
+# plan names, in a module that keeps its specs in design/ or in the store. The check
 # itself is "godesign hook design-gate" (internal/designgate). Exit status 2
 # refuses the edit, with godesign's message as the reason.
 set -u

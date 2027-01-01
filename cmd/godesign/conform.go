@@ -13,18 +13,71 @@ import (
 	"github.com/LukasSelin/gowl/owl"
 )
 
-// designDir is where a module keeps its plans, next to its go.mod. A plan
+// designDir is where a module that keeps its plans in the repository has them,
+// next to its go.mod; the others are in the store, see specs.go. A plan
 // describes one change and goes through review with it. Once merged it is part
 // of the base, so it stops being checked: it records a decision rather than
 // promising that the code will always look that way.
 const designDir = "design"
 
-// cmdPlan checks a plan before any of it is built, by reading the module at the
-// base as though the plan were already code. See gocode.ReviewPlan.
+// planReview is what checking a plan found.
+type planReview struct {
+	root, file    string
+	label, commit string
+	before        *owl.Ontology
+	delta         gocode.Delta
+	// invariants are the files the plan was also checked against, and checked
+	// counts their rules.
+	invariants []string
+	checked    int
+}
+
+// reviewPlan checks a plan before any of it is built, by reading the module at
+// the base as though the plan were already code. See gocode.ReviewPlan.
+func reviewPlan(root, base, invFile, file string) (planReview, error) {
+	rev, label := resolveBase(root, base)
+	commit, before, err := buildAt(root, rev)
+	if err != nil {
+		return planReview{}, err
+	}
+	plan, err := loadPlan(file, before)
+	if err != nil {
+		return planReview{}, err
+	}
+	r := planReview{root: root, file: file, label: label, commit: commit, before: before,
+		delta: gocode.ReviewPlan(plan, before)}
+
+	// The invariants, read against the module as though the plan were built.
+	inv, paths, err := loadInvariants(root, invFile, before)
+	if err != nil {
+		return planReview{}, err
+	}
+	if inv != nil {
+		known, err := knownPackages(root, before, plan)
+		if err != nil {
+			return planReview{}, err
+		}
+		ri := gocode.ReviewInvariants(inv, plan, before, known)
+		r.invariants, r.checked = paths, ri.Checked
+		r.delta.Findings = gocode.SortFindings(append(r.delta.Findings, ri.Findings...))
+	}
+	return r, nil
+}
+
+func (r planReview) doc(threshold lint.Severity) planDoc {
+	return planDoc{
+		Design:            filepath.ToSlash(r.file),
+		Invariants:        joinPaths(r.invariants),
+		InvariantsChecked: r.checked,
+		sprawlDoc:         sprawlJSON(filepath.ToSlash(r.root), r.label, r.commit, r.before, r.delta, r.delta.Findings, 0, threshold),
+	}
+}
+
+// cmdPlan is godesign plan. See reviewPlan.
 func cmdPlan(args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	base := fs.String("base", "", "the commit to plan against (default: where this branch left the default branch)")
-	invFile := fs.String("invariants", "", "the invariants to check the plan against (default: design/invariants.ofn, if there is one)")
+	invFile := fs.String("invariants", "", "the invariants to check the plan against (default: design/invariants.ofn and the stored ones, if there are any)")
 	failOn := fs.String("fail-on", "error", "lowest severity that fails the run: info, warning or error")
 	jsonOut := fs.Bool("json", false, "write one JSON object to stdout instead of text")
 	files, err := parseArgs(fs, args)
@@ -48,55 +101,93 @@ func cmdPlan(args []string) int {
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	rev, label := resolveBase(root, *base)
-	commit, before, err := buildAt(root, rev)
+	file, err := specFile(root, files[0])
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	plan, err := loadPlan(files[0], before)
+	r, err := reviewPlan(root, *base, *invFile, file)
 	if err != nil {
 		return failWith(*jsonOut, err)
-	}
-
-	d := gocode.ReviewPlan(plan, before)
-
-	// The invariants, read against the module as though the plan were built.
-	inv, invPath, err := loadInvariants(root, *invFile, before)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-	var ri gocode.Conformance
-	if inv != nil {
-		known, err := knownPackages(root, before, plan)
-		if err != nil {
-			return failWith(*jsonOut, err)
-		}
-		ri = gocode.ReviewInvariants(inv, plan, before, known)
-		d.Findings = gocode.SortFindings(append(d.Findings, ri.Findings...))
 	}
 
 	if *jsonOut {
-		writeJSON(planDoc{
-			Design:            filepath.ToSlash(files[0]),
-			Invariants:        filepath.ToSlash(invPath),
-			InvariantsChecked: ri.Checked,
-			sprawlDoc:         sprawlJSON(filepath.ToSlash(root), label, commit, before, d, d.Findings, 0, threshold),
-		})
+		writeJSON(r.doc(threshold))
 	} else {
-		if inv != nil {
-			fmt.Printf("checked against %s: %d rule(s)\n", filepath.ToSlash(invPath), ri.Checked)
+		if len(r.invariants) > 0 {
+			fmt.Printf("checked against %s: %d rule(s)\n", joinPaths(r.invariants), r.checked)
 		}
-		printSprawl(label, commit, before, d, d.Findings, 0)
+		printSprawl(r.label, r.commit, r.before, r.delta, r.delta.Findings, 0)
 	}
-	if worst, any := lint.MaxSeverity(d.Findings); any && worst >= threshold {
+	if worst, any := lint.MaxSeverity(r.delta.Findings); any && worst >= threshold {
 		return exitFailed
 	}
 	return exitOK
 }
 
-// cmdConform compares a module's code with the plans for a change. Unless -design
-// names them, the plans are the files under design/ that differ from the base.
-// See gocode.Conform.
+// conformReview is what comparing the code with its plans found.
+type conformReview struct {
+	root, label, commit string
+	// paths are the plans compared with the code. landed are the stored plans
+	// for this change left out because the base already has all they name.
+	paths, landed []string
+	after         *owl.Ontology
+	result        gocode.Conformance
+}
+
+// reviewConform compares a module's code with the plans for a change: the ones
+// named, or else the ones changePlans finds. See gocode.Conform.
+func reviewConform(root, base string, named []string) (conformReview, error) {
+	// The working tree first: when it does not build, there is no point
+	// copying out the base.
+	after, err := gocode.Build(root)
+	if err != nil {
+		return conformReview{}, err
+	}
+	rev, label := resolveBase(root, base)
+	commit, before, err := buildAt(root, rev)
+	if err != nil {
+		return conformReview{}, err
+	}
+
+	r := conformReview{root: root, label: label, commit: commit, paths: named, after: after}
+	plan := owl.New("")
+	if len(named) == 0 {
+		inRepo, stored, err := changePlans(root, rev)
+		if err != nil {
+			return conformReview{}, err
+		}
+		r.paths = inRepo
+		for _, p := range stored {
+			one, err := loadPlan(p, after)
+			if err != nil {
+				return conformReview{}, err
+			}
+			// Git drops a merged plan from design/'s changes. The store cannot
+			// see a merge, but it comes to the same: what the plan promised is
+			// in the base.
+			if len(gocode.Conform(one, before, before).Findings) == 0 {
+				r.landed = append(r.landed, p)
+				continue
+			}
+			r.paths = append(r.paths, p)
+		}
+	}
+	for _, p := range r.paths {
+		one, err := loadPlan(p, after)
+		if err != nil {
+			return conformReview{}, err
+		}
+		plan = gocode.Overlay(plan, one)
+	}
+	r.result = gocode.Conform(plan, before, after)
+	return r, nil
+}
+
+func (r conformReview) doc(findings []lint.Finding, already int, threshold lint.Severity) conformDoc {
+	return conformJSON(filepath.ToSlash(r.root), r.label, r.commit, r.paths, r.landed, r.after, r.result, findings, already, threshold)
+}
+
+// cmdConform is godesign conform. See reviewConform.
 func cmdConform(args []string) int {
 	fs := flag.NewFlagSet("conform", flag.ContinueOnError)
 	base := fs.String("base", "", "the commit the change starts from (default: where this branch left the default branch)")
@@ -104,7 +195,7 @@ func cmdConform(args []string) int {
 	seen := fs.String("seen", "", "leave out findings already listed in this file, and add the reported ones to it")
 	jsonOut := fs.Bool("json", false, "write one JSON object to stdout instead of text")
 	var named []string
-	fs.Func("design", "a plan file to check against; may be repeated (default: the plans under design/ that differ from the base)", func(s string) error {
+	fs.Func("design", "a plan to check against, a file or the name of a stored one; may be repeated (default: the plans under design/ that differ from the base, and the stored ones for this branch)", func(s string) error {
 		if isInvariants(s) {
 			return fmt.Errorf("%s holds the invariants, not a plan; godesign invariants checks it", filepath.ToSlash(s))
 		}
@@ -128,35 +219,16 @@ func cmdConform(args []string) int {
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	// The working tree first: when it does not build, there is no point
-	// copying out the base.
-	after, err := gocode.Build(root)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-	rev, label := resolveBase(root, *base)
-	commit, before, err := buildAt(root, rev)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-
-	paths := named
-	if len(paths) == 0 {
-		if paths, err = changedDesigns(root, rev); err != nil {
+	for i, arg := range named {
+		if named[i], err = specFile(root, arg); err != nil {
 			return failWith(*jsonOut, err)
 		}
 	}
-	plan := owl.New("")
-	for _, p := range paths {
-		one, err := loadPlan(p, after)
-		if err != nil {
-			return failWith(*jsonOut, err)
-		}
-		plan = gocode.Overlay(plan, one)
+	r, err := reviewConform(root, *base, named)
+	if err != nil {
+		return failWith(*jsonOut, err)
 	}
-
-	c := gocode.Conform(plan, before, after)
-	findings, already := c.Findings, 0
+	findings, already := r.result.Findings, 0
 	if *seen != "" {
 		if findings, already, err = unseen(*seen, findings); err != nil {
 			return failWith(*jsonOut, err)
@@ -166,9 +238,9 @@ func cmdConform(args []string) int {
 	failed := any && worst >= threshold
 
 	if *jsonOut {
-		writeJSON(conformJSON(filepath.ToSlash(root), label, commit, paths, after, c, findings, already, threshold))
+		writeJSON(r.doc(findings, already, threshold))
 	} else {
-		printConform(label, commit, paths, c, findings, already)
+		printConform(r, findings, already)
 	}
 	if failed {
 		return exitFailed
@@ -176,18 +248,17 @@ func cmdConform(args []string) int {
 	return exitOK
 }
 
-func printConform(base, commit string, paths []string, c gocode.Conformance, findings []lint.Finding, already int) {
-	fmt.Printf("compared with %s (%s): %d plan(s), %d planned item(s) checked\n", base, shortCommit(commit), len(paths), c.Checked)
-	if len(paths) > 0 {
-		names := make([]string, len(paths))
-		for i, p := range paths {
-			names[i] = filepath.ToSlash(p)
-		}
-		fmt.Printf("  %-10s %s\n", "plans:", strings.Join(names, ", "))
+func printConform(r conformReview, findings []lint.Finding, already int) {
+	fmt.Printf("compared with %s (%s): %d plan(s), %d planned item(s) checked\n", r.label, shortCommit(r.commit), len(r.paths), r.result.Checked)
+	if len(r.paths) > 0 {
+		fmt.Printf("  %-10s %s\n", "plans:", joinPaths(r.paths))
 	}
-	if len(c.Unchecked) > 0 {
-		iris := make([]string, len(c.Unchecked))
-		for i, iri := range c.Unchecked {
+	if len(r.landed) > 0 {
+		fmt.Printf("  %-10s %s (the base has all of it)\n", "landed:", joinPaths(r.landed))
+	}
+	if len(r.result.Unchecked) > 0 {
+		iris := make([]string, len(r.result.Unchecked))
+		for i, iri := range r.result.Unchecked {
 			iris[i] = string(iri)
 		}
 		fmt.Printf("  %-10s %s (outside the module)\n", "unchecked:", strings.Join(iris, ", "))
@@ -234,19 +305,11 @@ func changedDesigns(dir, rev string) ([]string, error) {
 	return out, nil
 }
 
-// loadPlan parses a plan and makes sure it is about this module. Its names have
-// to be in the module's namespace, and a plan written under the wrong prefix
-// would otherwise match nothing and report only the things it failed to mention.
+// loadPlan reads a plan and makes sure it is about this module. See parseSpec.
 func loadPlan(path string, module *owl.Ontology) (*owl.Ontology, error) {
-	plan, err := load(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	ns := gocode.Namespace(module)
-	for _, e := range plan.Signature() {
-		if strings.HasPrefix(string(e.IRI()), string(ns)) {
-			return plan, nil
-		}
-	}
-	return nil, fmt.Errorf("%s: names nothing in this module's namespace; start it with Prefix(:=<%s>)", filepath.ToSlash(path), ns)
+	return parseSpec(filepath.ToSlash(path), data, module.IRI)
 }

@@ -8,17 +8,24 @@ change to a check is therefore held to the check as changed.
 ## Plan Go changes before writing them
 
 Before adding or reshaping exported Go types, struct fields, interfaces, packages
-or imports between packages, write the plan as an ontology in
-`design/<change>.ofn`, check it with `godesign plan`, and then implement to it.
-The plugin's `design-first` skill has the steps. A change that adds no exported
-structure, such as most bug fixes, needs no plan.
+or imports between packages, write the plan as an ontology, save it to the spec
+store with the `save_plan` tool or `godesign spec save <change> <file>`, check it
+with `godesign plan <change>`, and then implement to it. The plugin's
+`design-first` skill has the steps. A change that adds no exported structure,
+such as most bug fixes, needs no plan.
 
-`design/invariants.ofn` is different: it holds the rules the code keeps on every
-change (layers, which packages may do I/O), and it is never retired.
-`godesign plan` checks each plan against it. A new package has to be placed in
-one of its groups.
+godesign's specs are kept in the store, `$GODESIGN_STORE` or `~/.godesign`, and
+not in this repository: do not check them in or create a `design/` directory. Put
+what a plan decided in the pull request's description, since reviewers and CI do
+not see the plan.
 
-The plugin's hooks hold this in place:
+The invariants are different from a plan: they hold the rules the code keeps on
+every change (layers, which packages may do I/O), and are never retired.
+`godesign plan` checks each plan against them. A new package has to be placed in
+one of their groups. `godesign spec show invariants` prints them. When the store
+has none, as in a fresh container, say so rather than taking the rules as kept.
+
+The plugin's hooks hold this in place once the store has a spec for godesign:
 
 - `design-gate` refuses an edit that adds an exported type no plan names.
 - `conform-check` runs `godesign conform` when a turn ends and reports drift

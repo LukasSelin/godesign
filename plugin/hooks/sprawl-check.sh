@@ -13,8 +13,10 @@ input="$(cat)"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="${CLAUDE_PROJECT_DIR:-$PWD}"
 
-# A module opts in to these checks by keeping its plans in design/.
-[ -d "$root/design" ] || exit 0
+# A module opts in to these checks by keeping its specs in design/, or in the
+# store outside the repository, whose directory for it this finds.
+specs="$(cd "$root" && bash "$here/godesign.sh" spec dir 2>/dev/null)"
+[ -d "$root/design" ] || [ -d "$specs" ] || exit 0
 
 base="${GODESIGN_SPRAWL_BASE:-HEAD}"
 

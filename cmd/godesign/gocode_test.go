@@ -16,6 +16,7 @@ import (
 func tinyModule(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GOWORK", "off")
+	t.Setenv("GODESIGN_STORE", t.TempDir())
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":  "module example.com/tiny\n\ngo 1.21\n",

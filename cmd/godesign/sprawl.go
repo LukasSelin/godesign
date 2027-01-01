@@ -18,11 +18,38 @@ import (
 	"github.com/LukasSelin/gowl/owl"
 )
 
-// cmdSprawl compares a Go module's types with the same module at a base
+// sprawlReview is what comparing a module with its base found.
+type sprawlReview struct {
+	root, base, commit string
+	after              *owl.Ontology
+	delta              gocode.Delta
+}
+
+// reviewSprawl compares a Go module's types with the same module at a base
 // commit. It describes both versions with gocode and reports the types the
 // change added beside the existing ones rather than through them; see
 // gocode.Compare for the checks. The base version is copied out of git, so
 // the working tree, the index and any other worktrees are left alone.
+func reviewSprawl(root, base string) (sprawlReview, error) {
+	// The working tree first: when it does not build, there is no point
+	// copying out the base.
+	after, err := gocode.Build(root)
+	if err != nil {
+		return sprawlReview{}, err
+	}
+	commit, before, err := buildAt(root, base)
+	if err != nil {
+		return sprawlReview{}, err
+	}
+	return sprawlReview{root: root, base: base, commit: commit, after: after,
+		delta: gocode.Compare(before, after)}, nil
+}
+
+func (r sprawlReview) doc(findings []lint.Finding, already int, threshold lint.Severity) sprawlDoc {
+	return sprawlJSON(filepath.ToSlash(r.root), r.base, r.commit, r.after, r.delta, findings, already, threshold)
+}
+
+// cmdSprawl is godesign sprawl. See reviewSprawl.
 func cmdSprawl(args []string) int {
 	fs := flag.NewFlagSet("sprawl", flag.ContinueOnError)
 	base := fs.String("base", "HEAD", "the commit to compare with: a branch, tag or commit")
@@ -46,19 +73,11 @@ func cmdSprawl(args []string) int {
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	// The working tree first: when it does not build, there is no point
-	// copying out the base.
-	after, err := gocode.Build(root)
+	r, err := reviewSprawl(root, *base)
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	commit, before, err := buildAt(root, *base)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-
-	d := gocode.Compare(before, after)
-	findings, already := d.Findings, 0
+	findings, already := r.delta.Findings, 0
 	if *seen != "" {
 		if findings, already, err = unseen(*seen, findings); err != nil {
 			return failWith(*jsonOut, err)
@@ -68,9 +87,9 @@ func cmdSprawl(args []string) int {
 	failed := any && worst >= threshold
 
 	if *jsonOut {
-		writeJSON(sprawlJSON(filepath.ToSlash(root), *base, commit, after, d, findings, already, threshold))
+		writeJSON(r.doc(findings, already, threshold))
 	} else {
-		printSprawl(*base, commit, after, d, findings, already)
+		printSprawl(r.base, r.commit, r.after, r.delta, findings, already)
 	}
 	if failed {
 		return exitFailed
