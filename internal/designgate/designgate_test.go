@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/LukasSelin/godesign/internal/specstore"
 )
 
 const storeSrc = `// Package store keeps stock.
@@ -29,6 +31,7 @@ Ontology(<https://example.com/store/design/holding>
 // applies to it, and returns its root.
 func module(t *testing.T) string {
 	t.Helper()
+	t.Setenv("GODESIGN_STORE", t.TempDir())
 	root := t.TempDir()
 	put(t, root, "go.mod", "module example.com/store\n\ngo 1.21\n")
 	put(t, root, "store/store.go", storeSrc)
@@ -229,5 +232,38 @@ func TestRunCanBeTurnedOff(t *testing.T) {
 	root := module(t)
 	if code, msg := runPayload(t, addAfterItem(root, "type Holding struct{}")); code != 0 {
 		t.Errorf("exit = %d, want 0\n%s", code, msg)
+	}
+}
+
+// A module with no design directory opts in by having specs in the store.
+func TestCheckReadsTheStore(t *testing.T) {
+	root := module(t)
+	if err := os.Remove(filepath.Join(root, "design")); err != nil {
+		t.Fatal(err)
+	}
+	holding := addAfterItem(root, "type Holding struct{}")
+	if got := check(holding); got != nil {
+		t.Fatalf("refused %v in a module with no specs at all", got)
+	}
+
+	m, err := specstore.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SavePlan("holding", "feature", []byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(holding); got != nil {
+		t.Errorf("refused %v, which a stored plan names", got)
+	}
+	if got := check(addAfterItem(root, "type Memo struct{}")); len(got) != 1 || got[0] != "store.Memo" {
+		t.Errorf("check = %v, want store.Memo refused", got)
+	}
+
+	if _, err := m.Retire("holding"); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(holding); len(got) != 1 {
+		t.Errorf("check = %v, want store.Holding refused: its plan was given up", got)
 	}
 }

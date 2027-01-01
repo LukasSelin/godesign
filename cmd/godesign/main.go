@@ -10,6 +10,8 @@
 //	godesign plan       [-base ref] [-invariants file] [-fail-on severity] [-json] plan.ofn [module-dir]
 //	godesign conform    [-base ref] [-design plan.ofn] [-fail-on severity] [-seen file] [-json] [module-dir]
 //	godesign invariants [-file invariants.ofn] [-fail-on severity] [-seen file] [-json] [module-dir]
+//	godesign spec       list|show|save|retire|activate|import|dir [...] [module-dir]
+//	godesign mcp        [module-dir]
 //	godesign hook design-gate < hook.json
 //	godesign hook ontology-check pre|post < hook.json
 //	godesign hook ontology-check compare before.ofn after.ofn
@@ -19,11 +21,15 @@
 // error. The hook commands answer the way Claude Code expects of a hook
 // instead.
 //
-// Every command except gocode and hook takes -json, which writes one JSON
-// object to stdout instead of text — including on failure, so a caller that
-// parses stdout always gets a document. Exit statuses are the same in both
-// modes. gocode has no -json because its output is an ontology document, not a
-// report. The document shapes live in json.go.
+// The checks and "spec list" take -json, which writes one JSON object to stdout
+// instead of text — including on failure, so a caller that parses stdout always
+// gets a document. Exit statuses are the same in both modes. gocode has no -json
+// because its output is an ontology document, not a report. The document shapes
+// live in json.go.
+//
+// spec keeps a module's plans and invariants in a store outside its repository,
+// and mcp serves the store and the checks to an MCP client, with the same
+// documents as -json.
 //
 // The ontologies themselves are read and written by gowl
 // (github.com/LukasSelin/gowl), whose own command lints, classifies, diffs and
@@ -67,6 +73,10 @@ func run(args []string) int {
 		return cmdConform(args[1:])
 	case "invariants":
 		return cmdInvariants(args[1:])
+	case "spec":
+		return cmdSpec(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "hook":
 		return cmdHook(args[1:])
 	case "help", "-h", "--help":
@@ -88,6 +98,8 @@ to it to a design.
   godesign plan       [-base ref] [-invariants file] [-fail-on severity] [-json] plan.ofn [module-dir]
   godesign conform    [-base ref] [-design plan.ofn] [-fail-on severity] [-seen file] [-json] [module-dir]
   godesign invariants [-file invariants.ofn] [-fail-on severity] [-seen file] [-json] [module-dir]
+  godesign spec       list | show | save | retire | activate | import | dir
+  godesign mcp        [module-dir]
   godesign hook design-gate | ontology-check pre|post|compare
 
 gocode describes a Go module's code as an ontology: exported types become
@@ -105,16 +117,26 @@ checks it before any code exists, as though it were already built. conform
 compares the code with it both ways: what the plan names that the code lacks,
 and what the change added that the plan does not name. Unless -design says
 otherwise, the plans are the files under design/ that differ from the base,
-which defaults to where this branch left the default branch.
+which defaults to where this branch left the default branch, and the ones spec
+stored for this branch.
 
-invariants checks the code against design/invariants.ofn: rules about its
+invariants checks the code against design/invariants.ofn and the stored
+invariants: rules about its
 packages, what they may import and which interfaces have fixed methods, that
 hold on every change rather than for one. plan checks a plan against them too,
 so a plan that would break one fails before any code exists.
 
+spec keeps plans and invariants in a store outside the repository, in
+$GODESIGN_STORE or ~/.godesign, for a module that does not want them checked in.
+A plan is saved for the branch checked out, or the one $GODESIGN_BRANCH names.
+Run "godesign spec" for its commands.
+
+mcp is an MCP server over stdin and stdout, with the store and the checks as its
+tools. A client starts it in the module's directory, or names one.
+
 hook runs the Claude Code hooks of the godesign plugin; see its README.
 
-Every command except gocode and hook takes -json for machine-readable output.
+The checks and "spec list" take -json for machine-readable output.
 Run "godesign <command> -h" for the flags of one command. To lint, classify,
 diff or format an ontology, use gowl.
 `)

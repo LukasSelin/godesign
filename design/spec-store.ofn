@@ -1,0 +1,58 @@
+# The plan for keeping specs outside the repository, written before the code.
+#
+# Plans and invariants live in design/, inside the module they describe, and git
+# answers what there is to know about them: which module, which change, and
+# whether the change was merged. This change adds a store for people who do not
+# want them in the repository, so the store has to answer that itself: a module
+# is found by its module path, and a plan carries the branch it is for and
+# whether it was retired.
+#
+# The package only keeps files. The command and its MCP server decide which
+# branch is checked out, and design-gate reads the plans it finds here.
+
+Prefix(:=<https://github.com/LukasSelin/godesign/self#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+
+Ontology(<https://github.com/LukasSelin/godesign/design/spec-store>
+
+    Declaration(Class(:specstore.Module))
+    AnnotationAssertion(rdfs:comment :specstore.Module "One Go module's place in the store: a directory holding its plans and its invariants.")
+
+    Declaration(DataProperty(:specstore.Module.Path))
+    DataPropertyDomain(:specstore.Module.Path :specstore.Module)
+    DataPropertyRange(:specstore.Module.Path xsd:string)
+
+    Declaration(DataProperty(:specstore.Module.Dir))
+    DataPropertyDomain(:specstore.Module.Dir :specstore.Module)
+    DataPropertyRange(:specstore.Module.Dir xsd:string)
+
+    Declaration(Class(:specstore.Plan))
+    AnnotationAssertion(rdfs:comment :specstore.Plan "A stored plan: where its ontology is, the branch it is for, and whether it still counts.")
+
+    Declaration(DataProperty(:specstore.Plan.Name))
+    DataPropertyDomain(:specstore.Plan.Name :specstore.Plan)
+    DataPropertyRange(:specstore.Plan.Name xsd:string)
+
+    Declaration(DataProperty(:specstore.Plan.File))
+    DataPropertyDomain(:specstore.Plan.File :specstore.Plan)
+    DataPropertyRange(:specstore.Plan.File xsd:string)
+
+    Declaration(DataProperty(:specstore.Plan.Branch))
+    DataPropertyDomain(:specstore.Plan.Branch :specstore.Plan)
+    DataPropertyRange(:specstore.Plan.Branch xsd:string)
+
+    Declaration(DataProperty(:specstore.Plan.Retired))
+    DataPropertyDomain(:specstore.Plan.Retired :specstore.Plan)
+    DataPropertyRange(:specstore.Plan.Retired xsd:boolean)
+
+    # The new package, and where it sits.
+    Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.specstore))
+    Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.gocode))
+    Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.designgate))
+    Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.cmd.godesign))
+    ClassAssertion(:Package :package.github.com.LukasSelin.godesign.internal.specstore)
+    ObjectPropertyAssertion(:imports :package.github.com.LukasSelin.godesign.internal.specstore :package.github.com.LukasSelin.godesign.internal.gocode)
+    ObjectPropertyAssertion(:imports :package.github.com.LukasSelin.godesign.internal.designgate :package.github.com.LukasSelin.godesign.internal.specstore)
+    ObjectPropertyAssertion(:imports :package.github.com.LukasSelin.godesign.cmd.godesign :package.github.com.LukasSelin.godesign.internal.specstore)
+)

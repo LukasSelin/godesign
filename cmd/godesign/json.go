@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/LukasSelin/godesign/internal/gocode"
 	"github.com/LukasSelin/gowl/lint"
@@ -129,8 +128,9 @@ type sprawlDoc struct {
 
 // planDoc is what godesign plan writes: what godesign sprawl would say about the plan
 // if it were already code, and which plan that was. Invariants names the file
-// the plan was also checked against, or is empty when the module has none;
-// InvariantsChecked counts its rules.
+// the plan was also checked against, or both files when design/ and the store
+// each have one, separated by ", ", or is empty when the module has none;
+// InvariantsChecked counts the rules.
 type planDoc struct {
 	Design            string `json:"design"`
 	Invariants        string `json:"invariants"`
@@ -138,8 +138,7 @@ type planDoc struct {
 	sprawlDoc
 }
 
-// invariantsDoc is what godesign invariants writes. Invariants is empty when the
-// module has none.
+// invariantsDoc is what godesign invariants writes. Invariants is as in planDoc.
 type invariantsDoc struct {
 	Dir        string       `json:"dir"`
 	Invariants string       `json:"invariants"`
@@ -169,8 +168,10 @@ type conformDoc struct {
 	// Base is how the base was named; BaseCommit is what it resolved to.
 	Base       string `json:"base"`
 	BaseCommit string `json:"base_commit"`
-	// Designs are the plan files compared with the code.
+	// Designs are the plan files compared with the code. Landed are the stored
+	// plans left out because the base already has everything they name.
 	Designs []string `json:"designs"`
+	Landed  []string `json:"landed"`
 	// Checked counts the planned items compared with the code. Unchecked lists
 	// the terms the plans name outside the module.
 	Checked   int          `json:"checked"`
@@ -182,12 +183,8 @@ type conformDoc struct {
 	Summary         lintSummary `json:"summary"`
 }
 
-func conformJSON(dir, base, commit string, paths []string, o *owl.Ontology, c gocode.Conformance, findings []lint.Finding, already int, threshold lint.Severity) conformDoc {
+func conformJSON(dir, base, commit string, paths, landed []string, o *owl.Ontology, c gocode.Conformance, findings []lint.Finding, already int, threshold lint.Severity) conformDoc {
 	l := lintJSON(dir, o, findings, threshold)
-	designs := make([]string, len(paths))
-	for i, p := range paths {
-		designs[i] = filepath.ToSlash(p)
-	}
 	unchecked := make([]string, len(c.Unchecked))
 	for i, iri := range c.Unchecked {
 		unchecked[i] = string(iri)
@@ -196,7 +193,8 @@ func conformJSON(dir, base, commit string, paths []string, o *owl.Ontology, c go
 		Dir:             dir,
 		Base:            base,
 		BaseCommit:      commit,
-		Designs:         designs,
+		Designs:         slashPaths(paths),
+		Landed:          slashPaths(landed),
 		Checked:         c.Checked,
 		Unchecked:       unchecked,
 		Findings:        l.Findings,

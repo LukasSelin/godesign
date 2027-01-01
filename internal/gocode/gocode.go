@@ -192,8 +192,8 @@ type typeInfo struct {
 	doc   string
 }
 
-// modulePath returns the module path declared in root/go.mod.
-func modulePath(root string) (string, error) {
+// ModulePath returns the module path declared in root/go.mod.
+func ModulePath(root string) (string, error) {
 	name := filepath.Join(root, "go.mod")
 	data, err := os.ReadFile(name)
 	if err != nil {
@@ -205,6 +205,15 @@ func modulePath(root string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s: no module directive", name)
+}
+
+// ModuleIRI names the ontology [Build] describes a module with, given its
+// module path. A module's terms can be told from it without building the module.
+func ModuleIRI(module string) owl.IRI {
+	if module == selfModule {
+		return selfIRI
+	}
+	return owl.IRI("https://" + module)
 }
 
 // exportData asks the go command, run in root, where the compiled export data
@@ -269,7 +278,7 @@ func Build(root string) (*owl.Ontology, error) {
 // When pkgPrefix is not empty, then this sets the prefix used to shorten
 // the IRIs used for the package to prefixed CURIEs instead.
 func BuildPrefixed(root string, pkgPrefix string) (*owl.Ontology, error) {
-	module, err := modulePath(root)
+	module, err := ModulePath(root)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +310,9 @@ func BuildPrefixed(root string, pkgPrefix string) (*owl.Ontology, error) {
 		pkgs = append(pkgs, p)
 	}
 
-	iri := owl.IRI(selfIRI)
+	iri := ModuleIRI(module)
 	about := "godesign's own Go code, described as an OWL 2 ontology by examples/self."
 	if module != selfModule {
-		iri = owl.IRI("https://" + module)
 		about = module + "'s Go code, described as an OWL 2 ontology by godesign gocode."
 	}
 	o := owl.New(iri)

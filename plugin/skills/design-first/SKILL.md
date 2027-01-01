@@ -1,6 +1,6 @@
 ---
 name: design-first
-description: Plan a Go change as an OWL ontology (design/<change>.ofn) before writing the code, check the plan against the module with godesign, then implement to it and verify the code matches. Use before adding or reshaping exported Go types, struct fields, interfaces, packages or imports between packages, when asked to build or implement a feature, or when the design-gate hook refuses an edit. Skip it for a change that adds no exported structure, such as most bug fixes.
+description: Plan a Go change as an OWL ontology before writing the code, in design/<change>.ofn or in the spec store outside the repository, check the plan against the module with godesign, then implement to it and verify the code matches. Use before adding or reshaping exported Go types, struct fields, interfaces, packages or imports between packages, when asked to build or implement a feature, or when the design-gate hook refuses an edit. Skip it for a change that adds no exported structure, such as most bug fixes.
 argument-hint: "<what the change should do>"
 ---
 
@@ -18,8 +18,37 @@ says nothing about functions, other types' methods or behaviour, so it does not
 replace tests.
 
 Some decisions outlive a change: what the core may import, which layer a package
-is in, which interfaces may not change. Those are not in a plan but in
-`design/invariants.ofn`, which is checked on every change and never retired.
+is in, which interfaces may not change. Those are not in a plan but in the
+module's invariants, which are checked on every change and never retired.
+
+## Where the specs are
+
+Plans and invariants are in one of two places:
+
+- **In the repository**, when the module has a `design/` directory next to its
+  `go.mod`: `design/<change>.ofn` and `design/invariants.ofn`. Write them as
+  files and commit them with the code.
+- **In the store**, when it has none. The store is outside the repository, and
+  nothing of it is checked in. Do not create a `design/` directory unless the
+  user asks for one.
+
+The godesign MCP server's tools and the `godesign` command read and write the
+same store, so use whichever you have:
+
+| To | MCP tool | Command |
+|---|---|---|
+| see what is stored | `list_specs`, `get_spec` | `godesign spec list`, `godesign spec show <name>` |
+| save a plan | `save_plan`, which also checks it | `godesign spec save <change> <file>` |
+| check a plan | `check_plan` | `godesign plan -fail-on warning <change>` |
+| compare the code with the plans | `conform` | `godesign conform -fail-on warning` |
+| check the invariants | `check_invariants` | `godesign invariants -fail-on warning` |
+| save the invariants | `save_invariants`, which also checks them | `godesign spec save invariants <file>` |
+| give up a plan, or take one over on this branch | `set_plan_state` | `godesign spec retire <name>`, `godesign spec activate <name>` |
+
+With the command, draft the file in the session scratchpad and save it from
+there. The first spec saved turns the plugin's Go checks on for the module. A
+plan is for the branch it was saved on; one saved on the default branch follows
+the change to the branch it ends up on.
 
 ## 1. See what is already there
 
@@ -29,14 +58,14 @@ godesign gocode -o <scratch>/now.ofn .
 
 Write that to the session scratchpad, not the repository. Search it for types
 that could do the job. Its first lines also give the namespace your plan has to
-use, in `Prefix(:=<...>)`.
+use, in `Prefix(:=<...>)`. The `describe_module` tool gives the same, and its
+`match` argument narrows it to one type or package.
 
 ## 2. Write the plan
 
-Create `design/<change>.ofn` next to the module's `go.mod`, named after the
-change. In a module with no `design/` directory yet, this creates it, which
-also turns the plugin's Go checks on for the module. Name only what the
-change adds or alters, plus the existing types those additions point at.
+Name the plan after the change: `design/<change>.ofn`, or `<change>` in the
+store. Name only what the change adds or alters, plus the existing types those
+additions point at.
 Names are the ones `godesign gocode` writes:
 
 | In Go | In the plan |
@@ -79,12 +108,12 @@ Ontology(<https://example.com/store/design/holdings>
 ```
 
 The ontology-check hook lints and classifies the file each time you write it,
-and blocks if it does not parse.
+and blocks if it does not parse. A plan that does not parse is not stored.
 
 ## 3. Check the plan
 
 ```bash
-godesign plan -fail-on warning design/<change>.ofn
+godesign plan -fail-on warning design/<change>.ofn   # or, when stored, <change>
 ```
 
 This reads the module as though the plan were already code:
@@ -96,15 +125,14 @@ This reads the module as though the plan were already code:
 - `undeclared-entity`: usually a typo in a name.
 - `punned-entity`: the plan uses a name as something else than the code does, such
   as an object property for what is a data field.
-- `invariant-violated` and the other invariant rules: the plan would break a rule
-  in `design/invariants.ofn`. The report says which rule, and why it exists.
-  Change the plan. If the rule is what is wrong, change it in
-  `design/invariants.ofn` and tell the user which rule and why; that is a
-  decision about the module, not about this change.
+- `invariant-violated` and the other invariant rules: the plan would break one of
+  the module's invariants. The report says which rule, and why it exists. Change
+  the plan. If the rule is what is wrong, change the invariants and tell the user
+  which rule and why; that is a decision about the module, not about this change.
 
-A plan that adds a package also places it: add a `ClassAssertion` putting the new
-package in one of the groups in `design/invariants.ofn`, or the plan check reports
-it as unplaced.
+When the invariants put every package in a group, a plan that adds a package also
+places it: add a `ClassAssertion` for the new package to the invariants, or the
+plan check reports it as unplaced.
 
 Fix the plan until you are happy with the result. Nothing has been built yet, so
 this is the moment to change your mind.
@@ -128,8 +156,9 @@ not the hook.
 godesign conform -fail-on warning
 ```
 
-It compares the plans under `design/` that differ from the base with the code,
-both ways. A `missing-*` finding is a promise not kept, `unplanned-*` is
+It compares the plans for this change with the code, both ways: the ones under
+`design/` that differ from the base, and the stored ones for this branch. A
+stored plan shown as `landed` is done: the base already has all it names. A `missing-*` finding is a promise not kept, `unplanned-*` is
 something nobody decided on, and `field-mismatch` and `method-mismatch` are
 something that came out differently. The same check runs when you end a turn,
 and reports each finding once.
@@ -138,7 +167,7 @@ and reports each finding once.
 godesign invariants -fail-on warning
 ```
 
-checks the code against `design/invariants.ofn`. Each `invariant-violated` finding
+checks the code against the module's invariants. Each `invariant-violated` finding
 names the rule, the package that breaks it, and the imports to blame. It also
 runs when you end a turn.
 
@@ -148,7 +177,8 @@ finding defeats the point, so if you cannot explain the change, fix the code.
 
 ## 7. Finish
 
-Commit the plan with the code so that reviewers can see it. Once merged it stops
-being checked: it is a record of a decision, and later changes write their own.
-Report what was built, and anywhere the result differs from the first version of
+Commit a plan in `design/` with the code so that reviewers can see it. Reviewers
+do not see a stored one, so put what it decided in the pull request's
+description. Either way it stops being checked once the change is merged: it is a
+record of a decision, and later changes write their own. Report what was built, and anywhere the result differs from the first version of
 the plan.

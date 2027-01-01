@@ -14,8 +14,10 @@ input="$(cat)"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="${CLAUDE_PROJECT_DIR:-$PWD}"
 
-# A module opts in to these checks by keeping its plans in design/.
-[ -d "$root/design" ] || exit 0
+# A module opts in to these checks by keeping its specs in design/, or in the
+# store outside the repository, whose directory for it this finds.
+specs="$(cd "$root" && bash "$here/godesign.sh" spec dir 2>/dev/null)"
+[ -d "$root/design" ] || [ -d "$specs" ] || exit 0
 
 base="${GODESIGN_DESIGN_BASE:-}"
 if [ -z "$base" ]; then
@@ -52,7 +54,12 @@ if [ "$(fingerprint "${code[@]}" | git hash-object --stdin)" = e69de29bb2d1d6434
 	exit 0
 fi
 # Leave at once when this code and these plans were checked already.
-sum="$(fingerprint "${code[@]}" design | git hash-object --stdin)"
+# Which stored plans count depends on the branch.
+sum="$({
+	fingerprint "${code[@]}" design
+	git -C "$root" branch --show-current
+	[ -d "$specs" ] && cat "$specs"/*
+} 2>/dev/null | git hash-object --stdin)"
 if [ -f "$last" ] && [ "$(cat "$last")" = "$sum" ]; then
 	exit 0
 fi
@@ -78,8 +85,10 @@ change, and the two differ.
 $report
 
 For each finding, change the code to match the plan. If the plan turned out to
-be wrong, change design/*.ofn instead and tell the user what changed and why:
-do not edit a plan just to silence a finding. If you stopped partway on purpose,
-tell the user what is left. These findings will not be repeated in this session.
+be wrong, change it instead, in design/ or in the store (save_plan, or godesign
+spec save), and tell the user what changed and why: do not edit a plan just to
+silence a finding. A stored plan for a change that was given up can be retired.
+If you stopped partway on purpose, tell the user what is left. These findings
+will not be repeated in this session.
 EOF
 exit 2

@@ -1,10 +1,8 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +12,8 @@ import (
 	"github.com/LukasSelin/gowl/owl"
 )
 
-// invariantsFile is where, under design/, a module keeps the rules its code
-// holds on every change. Unlike a plan it is never retired: it is checked
+// invariantsFile is where, under design/ or in the store, a module keeps the
+// rules its code holds on every change. Unlike a plan it is never retired: it is checked
 // whenever the code changes, and whenever it does.
 const invariantsFile = "invariants.ofn"
 
@@ -25,21 +23,31 @@ func isInvariants(path string) bool {
 }
 
 // loadInvariants reads the invariants for the module in root: the file named
-// by -invariants or -file, or else design/invariants.ofn when there is one. It
-// returns a nil ontology when there are none to check.
-func loadInvariants(root, named string, module *owl.Ontology) (*owl.Ontology, string, error) {
-	path := named
-	if path == "" {
-		path = filepath.Join(root, designDir, invariantsFile)
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return nil, "", nil
+// by -invariants or -file, or else design/invariants.ofn and the ones in the
+// store, whichever there are. With both, the rules of both hold, since leaving
+// one file out would quietly stop checking its rules. It returns a nil ontology
+// when there are none to check.
+func loadInvariants(root, named string, module *owl.Ontology) (*owl.Ontology, []string, error) {
+	paths := []string{named}
+	if named == "" {
+		var err error
+		if paths, err = invariantsFiles(root); err != nil {
+			return nil, nil, err
 		}
 	}
-	inv, err := loadPlan(path, module)
-	if err != nil {
-		return nil, "", err
+	var inv *owl.Ontology
+	for _, path := range paths {
+		one, err := loadPlan(path, module)
+		if err != nil {
+			return nil, nil, err
+		}
+		if inv == nil {
+			inv = one
+		} else {
+			inv = gocode.Overlay(inv, one)
+		}
 	}
-	return inv, path, nil
+	return inv, paths, nil
 }
 
 // knownPackages lists the packages from outside the code that invariants may
@@ -60,11 +68,57 @@ func knownPackages(root string, module *owl.Ontology, plans ...*owl.Ontology) ([
 	return out, nil
 }
 
-// cmdInvariants checks a module's code against its invariants, as it stands in
-// the working tree. See gocode.CheckInvariants.
+// invariantsReview is what checking the code against its invariants found. A
+// module without any has no files, and module stands in for the invariants.
+type invariantsReview struct {
+	root   string
+	files  []string
+	inv    *owl.Ontology
+	result gocode.Conformance
+}
+
+// reviewInvariants checks a module's code against its invariants, as it stands
+// in the working tree. See gocode.CheckInvariants.
+func reviewInvariants(root, file string) (invariantsReview, error) {
+	module, err := gocode.Build(root)
+	if err != nil {
+		return invariantsReview{}, err
+	}
+	inv, paths, err := loadInvariants(root, file, module)
+	if err != nil {
+		return invariantsReview{}, err
+	}
+	if inv == nil {
+		return invariantsReview{root: root, inv: module}, nil
+	}
+
+	// A package a plan for this change names may not be written yet, and the
+	// invariants already place it; that is not a misspelling.
+	var plans []*owl.Ontology
+	rev, _ := resolveBase(root, "")
+	if inRepo, stored, err := changePlans(root, rev); err == nil {
+		for _, p := range append(inRepo, stored...) {
+			if plan, err := load(p); err == nil {
+				plans = append(plans, plan)
+			}
+		}
+	}
+	known, err := knownPackages(root, module, plans...)
+	if err != nil {
+		return invariantsReview{}, err
+	}
+	return invariantsReview{root: root, files: paths, inv: inv,
+		result: gocode.CheckInvariants(inv, module, known)}, nil
+}
+
+func (r invariantsReview) doc(findings []lint.Finding, already int, threshold lint.Severity) invariantsDoc {
+	return invariantsJSON(filepath.ToSlash(r.root), joinPaths(r.files), r.inv, r.result, findings, already, threshold)
+}
+
+// cmdInvariants is godesign invariants. See reviewInvariants.
 func cmdInvariants(args []string) int {
 	fs := flag.NewFlagSet("invariants", flag.ContinueOnError)
-	file := fs.String("file", "", "the invariants to check (default: design/invariants.ofn)")
+	file := fs.String("file", "", "the invariants to check (default: design/invariants.ofn, and the stored ones)")
 	failOn := fs.String("fail-on", "error", "lowest severity that fails the run: info, warning or error")
 	seen := fs.String("seen", "", "leave out findings already listed in this file, and add the reported ones to it")
 	jsonOut := fs.Bool("json", false, "write one JSON object to stdout instead of text")
@@ -85,51 +139,23 @@ func cmdInvariants(args []string) int {
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	module, err := gocode.Build(root)
+	r, err := reviewInvariants(root, *file)
 	if err != nil {
 		return failWith(*jsonOut, err)
 	}
-	inv, path, err := loadInvariants(root, *file, module)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-	if inv == nil {
-		if *jsonOut {
-			writeJSON(invariantsJSON(filepath.ToSlash(root), "", module, gocode.Conformance{}, nil, 0, threshold))
-		} else {
-			fmt.Printf("no invariants: %s does not exist\n", filepath.ToSlash(filepath.Join(root, designDir, invariantsFile)))
-		}
-		return exitOK
-	}
-
-	// A package a plan for this change names may not be written yet, and the
-	// invariants already place it; that is not a misspelling.
-	var plans []*owl.Ontology
-	if rev, _ := resolveBase(root, ""); rev != "" {
-		if changed, err := changedDesigns(root, rev); err == nil {
-			for _, p := range changed {
-				if plan, err := load(p); err == nil {
-					plans = append(plans, plan)
-				}
-			}
-		}
-	}
-	known, err := knownPackages(root, module, plans...)
-	if err != nil {
-		return failWith(*jsonOut, err)
-	}
-
-	c := gocode.CheckInvariants(inv, module, known)
-	findings, already := c.Findings, 0
-	if *seen != "" {
+	findings, already := r.result.Findings, 0
+	if *seen != "" && len(r.files) > 0 {
 		if findings, already, err = unseen(*seen, findings); err != nil {
 			return failWith(*jsonOut, err)
 		}
 	}
-	if *jsonOut {
-		writeJSON(invariantsJSON(filepath.ToSlash(root), filepath.ToSlash(path), inv, c, findings, already, threshold))
-	} else {
-		fmt.Printf("checked against %s: %d rule(s)\n\n", filepath.ToSlash(path), c.Checked)
+	switch {
+	case *jsonOut:
+		writeJSON(r.doc(findings, already, threshold))
+	case len(r.files) == 0:
+		fmt.Printf("no invariants: %s does not exist, and the store has none for this module\n", filepath.ToSlash(filepath.Join(root, designDir, invariantsFile)))
+	default:
+		fmt.Printf("checked against %s: %d rule(s)\n\n", joinPaths(r.files), r.result.Checked)
 		printFindings(findings, already)
 	}
 	if worst, any := lint.MaxSeverity(findings); any && worst >= threshold {

@@ -1,15 +1,16 @@
 // Package designgate is a Claude Code PreToolUse hook that keeps a plan ahead
 // of the code, run as "godesign hook design-gate". It refuses an Edit or Write
-// that would add an exported Go type no design/*.ofn file names, and tells the
-// agent to plan the type first.
+// that would add an exported Go type no plan names, and tells the agent to plan
+// the type first.
 //
 // It gates types and nothing else. A bug fix adds none, so it never notices one.
 // Fields, imports and packages are left to "godesign conform" at the end of the
 // turn: telling whether a field is one gocode records takes type-checking the
 // module, which is too slow to do before every edit.
 //
-// A module opts in by having a design directory next to its go.mod; in any
-// other module the gate lets every edit through. It only ever stops an edit it
+// A module opts in by having a design directory next to its go.mod, or specs in
+// the store (see internal/specstore); in any other module the gate lets every
+// edit through. It only ever stops an edit it
 // is sure about. Anything it cannot read lets the edit through, and the Stop
 // hook still sees the result. Set GODESIGN_GATE=off to turn it off.
 package designgate
@@ -27,6 +28,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LukasSelin/godesign/internal/specstore"
 	"github.com/LukasSelin/gowl/owl"
 )
 
@@ -57,17 +59,21 @@ func Run(stdin io.Reader, stderr io.Writer) int {
 	if len(unplanned) == 0 {
 		return 0
 	}
-	fmt.Fprintf(stderr, `design-gate: this edit adds exported Go types that no design/*.ofn file names:
+	fmt.Fprintf(stderr, `design-gate: this edit adds exported Go types that no plan names:
   %s
 
-Plan them before writing them. Use the design-first skill, or add each one to a
-design/<change>.ofn file under the names godesign gocode writes, for example:
+Plan them before writing them. Use the design-first skill, or add each one to the
+plan for this change under the names godesign gocode writes, for example:
 
   Declaration(Class(:%s))
 
+The plan is design/<change>.ofn in a module that has a design/ directory. In any
+other it is in the spec store: save it with the godesign MCP server's save_plan
+tool, or from a file with "godesign spec save <change> <file>".
+
 Then check the plan and retry this edit:
 
-  godesign plan -fail-on warning design/<change>.ofn
+  godesign plan -fail-on warning design/<change>.ofn    or, when stored, <change>
 
 If the module already has a type that does this job, use it instead.
 `, strings.Join(unplanned, ", "), unplanned[0])
@@ -156,11 +162,15 @@ func moduleRoot(dir string) (string, bool) {
 }
 
 // optedIn reports whether the module at root keeps its plans in a design
-// directory. Without one there is nothing to hold an edit to, and refusing
-// every new type would only get in the way of a module that never asked.
+// directory or in the store. Without either there is nothing to hold an edit
+// to, and refusing every new type would only get in the way of a module that
+// never asked.
 func optedIn(root string) bool {
-	info, err := os.Stat(filepath.Join(root, "design"))
-	return err == nil && info.IsDir()
+	if info, err := os.Stat(filepath.Join(root, "design")); err == nil && info.IsDir() {
+		return true
+	}
+	m, err := specstore.Open(root)
+	return err == nil && m.Exists()
 }
 
 // described reports whether gocode would read path when describing the module
@@ -237,13 +247,22 @@ func packageTypes(dir, except string) []string {
 	return out
 }
 
-// plannedClasses reads every plan under root/design and returns the local names
-// of their classes. It does not ask which plans belong to this change: a type an
-// older plan named was already agreed on, and "gowl conform" is what holds a
-// change to its own plan.
+// plannedClasses reads every plan under root/design, and every stored one not
+// retired, and returns the local names of their classes. It does not ask which
+// plans belong to this change: a type an older plan named was already agreed on,
+// and "godesign conform" is what holds a change to its own plan. A retired plan
+// was either built, and its types exist, or given up, and agrees to nothing.
 func plannedClasses(root string) map[string]bool {
 	out := map[string]bool{}
 	files, _ := filepath.Glob(filepath.Join(root, "design", "*.ofn"))
+	if m, err := specstore.Open(root); err == nil {
+		plans, _ := m.Plans()
+		for _, p := range plans {
+			if !p.Retired {
+				files = append(files, p.File)
+			}
+		}
+	}
 	for _, file := range files {
 		f, err := os.Open(file)
 		if err != nil {

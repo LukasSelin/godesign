@@ -43,10 +43,12 @@ Ontology(<https://github.com/LukasSelin/godesign/design/invariants>
     Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.icv))
     Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.designgate))
     Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.ontologycheck))
+    Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.internal.specstore))
     ClassAssertion(:Internal :package.github.com.LukasSelin.godesign.internal.gocode)
     ClassAssertion(:Internal :package.github.com.LukasSelin.godesign.internal.icv)
     ClassAssertion(:Internal :package.github.com.LukasSelin.godesign.internal.designgate)
     ClassAssertion(:Internal :package.github.com.LukasSelin.godesign.internal.ontologycheck)
+    ClassAssertion(:Internal :package.github.com.LukasSelin.godesign.internal.specstore)
     ClassAssertion(:Pure :package.github.com.LukasSelin.godesign.internal.icv)
 
     Declaration(NamedIndividual(:package.github.com.LukasSelin.godesign.cmd.godesign))

@@ -3,7 +3,10 @@
 godesign describes a Go module's code as an OWL 2 ontology and holds changes
 to that code to a design: a plan written before the code, and invariants the
 code keeps on every change. It ships a Claude Code plugin that applies both
-while an agent writes the code.
+while an agent writes the code. The plans and invariants can be checked in with
+the code, or kept in a [store outside the repository](#keeping-specs-out-of-the-repository),
+and an [MCP server](#the-mcp-server) serves that store and the checks to any MCP
+client.
 
 It is built on [gowl](https://github.com/LukasSelin/gowl), the OWL 2 library
 for Go that reads, writes and reasons over the ontologies, and it started
@@ -21,7 +24,9 @@ go install github.com/LukasSelin/godesign/cmd/godesign@latest
 | `godesign sprawl` | reports a change that grows the module beside its types instead of through them |
 | `godesign plan` | checks a plan, `design/<change>.ofn`, before any code exists |
 | `godesign conform` | compares the code with the plan, both ways |
-| `godesign invariants` | checks the code against `design/invariants.ofn` |
+| `godesign invariants` | checks the code against the module's invariants |
+| `godesign spec` | keeps plans and invariants in a store outside the repository |
+| `godesign mcp` | serves the store and the checks to an MCP client |
 | `godesign hook` | runs the plugin's Claude Code hooks |
 
 ## The Claude Code plugin
@@ -46,16 +51,106 @@ The plugin, in [`plugin/`](plugin), adds two skills and the hooks behind them:
   edit changed, and block one that breaks the ontology.
 - When a turn ends, `godesign sprawl`, `conform` and `invariants` hand anything
   they find back to the agent, once each.
+- The [MCP server](#the-mcp-server) is started for the session's module.
 
-The Go checks apply only to a module with a `design/` directory, so installing
-the plugin for your user changes nothing in a repository that never asked for
-plans. Create the directory, or write the first plan into it, to opt in. The
-ontology checks apply to any `.ofn` file.
+The Go checks apply only to a module with a `design/` directory or with specs in
+the [store](#keeping-specs-out-of-the-repository), so installing the plugin for
+your user changes nothing in a repository that never asked for plans. Saving the
+first plan, in either place, opts in. The ontology checks apply to any `.ofn`
+file.
 
 The hooks run the `godesign` on your `PATH`. When it is missing they skip their
 checks, and a session in an opted-in module says so when it starts. In this
 repository they build `./cmd/godesign` from the working tree instead, so a
 change to a check is held to the check as changed.
+
+## Keeping specs out of the repository
+
+Plans and invariants can be files in the module's `design/` directory, checked in
+with the code. To keep them out of the repository, save them to the store
+instead. The plugin's `design-first` skill does that in any module that has no
+`design/` directory.
+
+```bash
+godesign spec save holdings holdings.ofn      # a plan; - reads stdin
+godesign spec save invariants invariants.ofn  # the module's invariants
+godesign plan holdings                        # a stored plan goes by its name
+godesign conform                              # finds the stored plans itself
+```
+
+The store is a directory of plain files, `~/.godesign` unless `GODESIGN_STORE`
+names another. A module is found in it by its module path, so every clone and
+worktree of the module shares one set of specs.
+
+In `design/`, git says which plans belong to the change at hand. In the store, a
+plan carries that itself:
+
+- **A plan is for the branch it was saved on**, and counts only when that branch
+  is checked out. One saved on the default branch, or with no branch checked out,
+  counts on any, because a change planned there usually moves to a branch of its
+  own before it is committed.
+- **A plan stops counting once it has landed**, which is when the base already
+  has everything it names. `conform` lists such a plan as `landed`. Nobody has to
+  say that a change was merged.
+- **A plan that was given up is retired** with `godesign spec retire`.
+  `godesign spec activate` brings it back, or takes over a plan from another
+  branch.
+
+| Command | What it does |
+|---|---|
+| `godesign spec list [-json]` | lists the module's specs, and which count for what is checked out |
+| `godesign spec show <name>` | prints one |
+| `godesign spec save <name> <file>` | saves one, if it parses and is about this module; a plan that is retired or for another branch is not replaced |
+| `godesign spec retire <name>`, `activate <name>` | changes whether a plan counts |
+| `godesign spec import` | copies what is in `design/`: this change's plans as active, older ones as retired |
+| `godesign spec dir` | prints the module's directory in the store |
+
+To move a module over, run `godesign spec import` and remove `design/`. While
+both exist both are read, and a rule in either one holds.
+
+What moving gives up:
+
+- **History and review.** Saving replaces the earlier version, and a pull request
+  does not show the plan. To keep a history, or share the specs with others, make
+  the store a git repository of its own.
+- **CI.** A runner has an empty store, so `godesign conform` there reports every
+  new type as unplanned. Give the job a copy of the store in `GODESIGN_STORE`,
+  and name the branch in `GODESIGN_BRANCH`, since CI checks out a commit and no
+  branch, or leave the check to the sessions that have the store.
+- **Machines that do not last.** In a container that is thrown away, so is
+  `~/.godesign`. Point `GODESIGN_STORE` at something that outlives it.
+
+## The MCP server
+
+`godesign mcp` is an MCP server over stdin and stdout. It needs neither the
+plugin nor its hooks, so it works with any MCP client that can start a command.
+In Claude Code, without the plugin:
+
+```bash
+claude mcp add godesign -- godesign mcp
+```
+
+Other clients take the same command in their own configuration:
+
+```json
+{ "mcpServers": { "godesign": { "command": "godesign", "args": ["mcp", "/path/to/module"] } } }
+```
+
+The directory is the module to work on, and defaults to the one the server is
+started in. Each tool also takes `dir`, so one server can answer for several
+modules. The server reads the code it checks, so it runs on the machine that has
+it.
+
+| Tool | What it does |
+|---|---|
+| `describe_module` | `godesign gocode`, narrowed to the axioms that contain `match` |
+| `save_plan` | stores a plan and checks it in one step |
+| `check_plan`, `conform`, `check_invariants`, `check_sprawl` | the checks, with the documents `-json` writes |
+| `save_invariants` | stores the invariants and checks the code against them |
+| `list_specs`, `get_spec`, `set_plan_state` | `godesign spec list`, `show`, and `retire` or `activate` |
+
+The command and the server read and write the same store and share the code of
+every check, so they can be used side by side.
 
 ## How Go code maps to OWL
 
@@ -195,7 +290,7 @@ type-checking the base copy.
 
 [`plugin/hooks/sprawl-check.sh`](plugin/hooks/sprawl-check.sh) is a Claude
 Code `Stop` hook of the [plugin](#the-claude-code-plugin). In a module that
-has a `design/` directory, when a turn ends with Go changes since `HEAD`, or since `GODESIGN_SPRAWL_BASE` if
+has [opted in](#the-claude-code-plugin), when a turn ends with Go changes since `HEAD`, or since `GODESIGN_SPRAWL_BASE` if
 that is set, the hook runs `godesign sprawl` and passes any findings back to the
 agent. The agent then reworks the change to reuse, embed or implement what is
 already there, or tells the user why a new type is the right call.
@@ -209,8 +304,8 @@ tree does not build, the hook skips the check.
 
 `godesign sprawl` looks at a change after it is written. `godesign plan` and
 `godesign conform` start earlier. The plan for a change is written first, as an
-ontology in `design/<change>.ofn` next to the module's `go.mod`, and the code is
-then held to it.
+ontology in `design/<change>.ofn` next to the module's `go.mod`, or in the
+[store](#keeping-specs-out-of-the-repository), and the code is then held to it.
 
 A plan uses the names `gocode` writes, so it can be compared with the code. It
 names only what the change adds or alters, plus the existing types those
@@ -296,13 +391,15 @@ error: unplanned-type: type :store.Memo is new, and no plan names it
 2 finding(s)
 ```
 
-The plans are the files under `design/` that differ from the base, or the ones
+The plans are the files under `design/` that differ from the base and the
+[stored ones](#keeping-specs-out-of-the-repository) for this branch, or the ones
 named with `-design`. The base defaults to where this branch left the default
 branch, so a plan committed partway through a branch still counts. Once merged, a
 plan is part of the base and is no longer checked: it records a decision, and
-later changes write their own. For the same reason, a plan has to reach the
-default branch together with its code, or be named with `-design`. A change that
-adds no exported structure, such as most bug fixes, passes with no plan at all.
+later changes write their own. For the same reason, a plan in `design/` has to
+reach the default branch together with its code, or be named with `-design`. A
+change that adds no exported structure, such as most bug fixes, passes with no
+plan at all.
 
 A plan can only say as much as `gocode` records:
 
@@ -319,15 +416,15 @@ A plan can only say as much as `gocode` records:
 ### Holding an agent to the plan
 
 Three pieces of the [plugin](#the-claude-code-plugin) make this the order Claude
-Code works in, in a module that has a `design/` directory.
+Code works in, in a module that has [opted in](#the-claude-code-plugin).
 They run only in Claude Code sessions, so to hold everyone to a plan, also run
 `godesign conform -fail-on warning` in CI.
 
 - The [`design-first`](plugin/skills/design-first/SKILL.md) skill walks through
   writing the plan, checking it, building to it and verifying the result.
 - [`plugin/hooks/design-gate.sh`](plugin/hooks/design-gate.sh) is a `PreToolUse`
-  hook that refuses an `Edit` or `Write` adding an exported type no `design/*.ofn`
-  file names. A bug fix adds no types, so it never notices one. It lets through
+  hook that refuses an `Edit` or `Write` adding an exported type no plan
+  names. A bug fix adds no types, so it never notices one. It lets through
   anything it cannot read, and `GODESIGN_GATE=off` turns it off.
 - [`plugin/hooks/conform-check.sh`](plugin/hooks/conform-check.sh) is a `Stop`
   hook that runs `godesign conform` when a turn ends with Go changes since the base,
@@ -344,9 +441,10 @@ instead.
 A plan is about one change, says only what should exist, and is retired once it
 is merged. Some decisions are not like that: the core does no I/O, `owl` imports
 nothing else in the module, a new package is put in a layer on purpose. Those go
-in `design/invariants.ofn`, which is never retired. `godesign invariants` checks the
-code against it, and `godesign plan` checks every plan against it, so a plan that
-would break a rule fails while it is still a few lines of a design.
+in `design/invariants.ofn`, or in the store under the name `invariants`, which is
+never retired. `godesign invariants` checks the code against it, and
+`godesign plan` checks every plan against it, so a plan that would break a rule
+fails while it is still a few lines of a design.
 
 ```
 Prefix(:=<https://example.com/shop#>)
@@ -481,6 +579,7 @@ once.
 | `cmd/godesign` | the command |
 | `internal/gocode` | describing a module, and comparing it with a plan, a base commit or its invariants |
 | `internal/icv` | the closed-world checker behind invariants |
+| `internal/specstore` | the store of specs outside the repository |
 | `internal/designgate`, `internal/ontologycheck` | the plugin's hooks, run by `godesign hook` |
 | `examples/self` | godesign describing itself |
 | `design/` | godesign's invariants, and the plans its features were built to |

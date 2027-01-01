@@ -46,6 +46,9 @@ func storeRepo(t *testing.T) string {
 	// Keep the user's git configuration (signing, hooks, templates) out of it.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// And the user's own specs.
+	t.Setenv("GODESIGN_STORE", t.TempDir())
+	t.Setenv("GODESIGN_BRANCH", "")
 
 	repo := t.TempDir()
 	dir := filepath.Join(repo, "store")

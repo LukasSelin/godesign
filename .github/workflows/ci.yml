@@ -80,7 +80,7 @@ jobs:
       - name: Hook scripts parse
         run: for f in plugin/hooks/*.sh; do bash -n "$f"; done
       - name: Manifests are JSON
-        run: for f in .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json; do jq -e . "$f" >/dev/null; done
+        run: for f in .claude-plugin/marketplace.json plugin/.claude-plugin/plugin.json plugin/.mcp.json plugin/hooks/hooks.json; do jq -e . "$f" >/dev/null; done
       - name: Plugin version went up
         if: github.event_name == 'pull_request'
         run: scripts/plugin-version-check.sh "origin/${{ github.base_ref }}"
