@@ -20,8 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         # Windows too: .gitattributes and the hooks go out of their way to keep
-        # the tool working there.
-        os: [ubuntu-latest, windows-latest]
+        # the tool working there. macOS for its bash 3.2, which the hooks have
+        # to run on and which rejects some of what later versions accept.
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
