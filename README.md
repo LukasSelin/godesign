@@ -22,7 +22,7 @@ go install github.com/LukasSelin/godesign/cmd/godesign@latest
 |---|---|
 | `godesign gocode` | describes a module's types, fields, interfaces and imports as an ontology |
 | `godesign sprawl` | reports a change that grows the module beside its types instead of through them |
-| `godesign plan` | checks a plan, `design/<change>.ofn`, before any code exists |
+| `godesign plan` | checks a plan before any code exists |
 | `godesign conform` | compares the code with the plan, both ways |
 | `godesign invariants` | checks the code against the module's invariants |
 | `godesign spec` | keeps plans and invariants in a store outside the repository |
@@ -114,7 +114,8 @@ What moving gives up:
   does not show the plan. To keep a history, or share the specs with others, make
   the store a git repository of its own.
 - **CI.** A runner has an empty store, so `godesign conform` there reports every
-  new type as unplanned. Give the job a copy of the store in `GODESIGN_STORE`,
+  new type as unplanned, and `godesign invariants` passes with nothing to check.
+  Give the job a copy of the store in `GODESIGN_STORE`,
   and name the branch in `GODESIGN_BRANCH`, since CI checks out a commit and no
   branch, or leave the check to the sessions that have the store.
 - **Machines that do not last.** In a container that is thrown away, so is
@@ -552,8 +553,8 @@ obvious way. They also check:
 As with the reasoner, the batch has to contain both broken and kept rules, so
 the comparison cannot pass vacuously.
 
-**godesign's own.** [`design/invariants.ofn`](design/invariants.ofn) holds the
-following rules:
+**godesign's own** are in the [store](#keeping-specs-out-of-the-repository), as
+its plans are, and not in this repository. They hold the following rules:
 
 - every package is internal or a tool;
 - the pure internal packages never reach `os`, the network, `os/exec` or
@@ -563,8 +564,9 @@ following rules:
 
 gowl keeps its own, about its layers, in its repository.
 
-`TestOwnInvariantsHold` in [`examples/self`](examples/self/main_test.go) keeps
-them in `go test ./...`.
+`TestOwnInvariantsHold` in [`examples/self`](examples/self/main_test.go) checks
+them in `go test ./...` on a machine whose store has them, and is skipped on any
+other, CI included.
 
 [`plugin/hooks/invariants-check.sh`](plugin/hooks/invariants-check.sh) is a
 `Stop` hook. When a turn ends with changes to the Go code or to the invariants
@@ -582,6 +584,5 @@ once.
 | `internal/specstore` | the store of specs outside the repository |
 | `internal/designgate`, `internal/ontologycheck` | the plugin's hooks, run by `godesign hook` |
 | `examples/self` | godesign describing itself |
-| `design/` | godesign's invariants, and the plans its features were built to |
 | `plugin/` | the Claude Code plugin; `.claude-plugin/marketplace.json` lists it |
 | `scripts/plugin-version-check.sh` | fails when `plugin/` changed and its version did not go up |

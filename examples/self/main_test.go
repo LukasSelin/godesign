@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/LukasSelin/godesign/internal/gocode"
+	"github.com/LukasSelin/godesign/internal/specstore"
 	"github.com/LukasSelin/gowl/lint"
 	"github.com/LukasSelin/gowl/owl"
 )
@@ -49,16 +50,25 @@ func TestSelfLintsClean(t *testing.T) {
 	}
 }
 
-// godesign keeps the rules in design/invariants.ofn on every change: its layers,
-// effects at the edges, and the methods of the interfaces everything is written
-// against. The repository has no CI, so this test is what keeps the rules alive
-// outside a Claude Code session, where the invariants-check hook runs them.
+// godesign keeps its invariants on every change: its layers, and effects at the
+// edges. They are in the spec store and not in this repository, so this test
+// checks them on a machine that has them, and has nothing to check on any other,
+// a CI runner included. In a Claude Code session the invariants-check hook runs
+// them as well.
 func TestOwnInvariantsHold(t *testing.T) {
+	m, err := specstore.Open("../..")
+	if err != nil {
+		t.Skipf("no spec store: %v", err)
+	}
+	file, ok := m.Invariants()
+	if !ok {
+		t.Skipf("the spec store has no invariants for %s", m.Path)
+	}
 	o, err := gocode.BuildPrefixed("../..", pkgPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := os.ReadFile("../../design/invariants.ofn")
+	src, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
