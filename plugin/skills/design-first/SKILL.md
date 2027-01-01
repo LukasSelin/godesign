@@ -1,6 +1,6 @@
 ---
 name: design-first
-description: Plan a Go change as an OWL ontology before writing the code, in design/<change>.ofn or in the spec store outside the repository, check the plan against the module with godesign, then implement to it and verify the code matches. Use before adding or reshaping exported Go types, struct fields, interfaces, packages or imports between packages, when asked to build or implement a feature, or when the design-gate hook refuses an edit. Skip it for a change that adds no exported structure, such as most bug fixes.
+description: Plan a Go change as an OWL ontology before writing the code, in design/<change>.ofn or in the spec store outside the repository, check the plan against the module with godesign, then implement to it and verify the code matches. Use before adding or reshaping exported Go types, struct fields, interfaces, packages or imports between packages, when asked to build or implement a feature, or when the design-gate hook refuses an edit. Also use it to turn a confirmed structural problem, such as an import that should not be there, into an invariant. Skip it for a change that adds no exported structure, such as most bug fixes.
 argument-hint: "<what the change should do>"
 ---
 
@@ -182,3 +182,42 @@ do not see a stored one, so put what it decided in the pull request's
 description. Either way it stops being checked once the change is merged: it is a
 record of a decision, and later changes write their own. Report what was built, and anywhere the result differs from the first version of
 the plan.
+
+## When a structural problem should not come back
+
+A confirmed problem in the structure, such as a core package that reached the
+network, is worth a rule when the same mistake is likely to be made again. The
+rule goes in the invariants, which are checked on every change.
+
+First decide whether an invariant can say it. Invariants see packages, what they
+import, and the methods of interfaces. They do not see functions, fields or
+behaviour. When the problem is about one of those, or nobody is likely to repeat
+it, write no rule and tell the user why. That is a good answer.
+
+Otherwise draft the rule and try it before it is saved:
+
+1. Put the module's invariants as they are now in a file in the session
+   scratchpad, such as `<scratch>/draft.ofn`: a copy of `design/invariants.ofn`,
+   or the output of `godesign spec show invariants`. Add the rule to it, with an
+   `rdfs:comment` that says why it exists. Saving replaces the whole file, so a
+   draft with only the new rule would drop the others.
+2. Run it on the code that has the problem. Once that is fixed, use a worktree of
+   the commit before the fix:
+
+   ```bash
+   git worktree add --detach <scratch>/before <commit>
+   godesign invariants -fail-on warning -file <scratch>/draft.ofn <scratch>/before
+   git worktree remove <scratch>/before
+   ```
+
+   It has to report `invariant-violated`, or a method finding for a fixed
+   interface, and name the package or interface that had the problem. A rule that
+   reports nothing here does not catch the mistake it is for.
+3. Run it on the fixed code, with the module's directory in place of
+   `<scratch>/before`. It has to report nothing. If it reports other packages,
+   either they have the same problem, which the user should hear about, or the
+   rule is too broad. Narrow it to the mistake, and do not leave packages out of a
+   group only to silence it.
+
+Then show the user the rule in plain words and what both runs reported, and ask
+before saving it: a rule binds every later change, so it is theirs to decide.
